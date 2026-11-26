@@ -2,7 +2,7 @@
 .idea/
 *.iml
 local.properties
-build/
 app/build/
+build/
 captures/
 tools/genera-modello/node_modules/
