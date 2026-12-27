@@ -105,19 +105,11 @@ public final class ObdManager {
         gate.arm(SystemClock.elapsedRealtime(), Prefs.getObdDelaySeconds(app) * 1000L);
     }
 
-    /** Auto a cui appartengono trip e taratura tenuti in memoria (può non essere più quella attiva finché non si ricarica). */
-    private volatile String carId;
-
     public ObdManager(Context context) {
         this.app = context.getApplicationContext();
-        loadCar();
-    }
-
-    private void loadCar() {
-        carId = Prefs.activeCarId(app);
-        trip.restore(Prefs.getTripState(app, carId));
-        calibrationEpoch = Prefs.getCalibrationEpoch(app, carId);
-        calibrator.restore(Prefs.getCalibrationState(app, carId));
+        trip.restore(Prefs.getTripState(app));
+        calibrationEpoch = Prefs.getCalibrationEpoch(app);
+        calibrator.restore(Prefs.getCalibrationState(app));
     }
 
     public TripComputer.Summary tripSummary() {
@@ -141,14 +133,14 @@ public final class ObdManager {
     }
 
     private void saveTrip() {
-        Prefs.setTripState(app, carId, trip.serialize());
+        Prefs.setTripState(app, trip.serialize());
         saveCalibration(); // stesso ritmo: tiene anche il punto di partenza del calo di livello
         lastTripSaveMs = SystemClock.elapsedRealtime();
     }
 
     /** Se la taratura è stata azzerata dalle impostazioni, riparte da zero. */
     private void syncCalibrationEpoch() {
-        int epoch = Prefs.getCalibrationEpoch(app, carId);
+        int epoch = Prefs.getCalibrationEpoch(app);
         if (epoch != calibrationEpoch) {
             calibrationEpoch = epoch;
             calibrator.reset();
@@ -162,7 +154,7 @@ public final class ObdManager {
 
     private void saveCalibration() {
         syncCalibrationEpoch();
-        Prefs.setCalibrationState(app, carId, calibrator.serialize());
+        Prefs.setCalibrationState(app, calibrator.serialize());
     }
 
     public void setListener(Listener l) {

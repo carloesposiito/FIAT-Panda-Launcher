@@ -111,6 +111,15 @@ public final class RadioWatcher {
         }
     }
 
+    /** Frequenza mostrata adesso dalla radio, senza avviare l'osservatore. Null se non c'è o manca l'accesso. */
+    public String peekFrequency() {
+        if (!hasAccess(context)) {
+            return null;
+        }
+        Info info = find();
+        return info == null ? null : frequencyOf(info);
+    }
+
     private void refresh() {
         if (!started) {
             return;
@@ -151,10 +160,26 @@ public final class RadioWatcher {
         return best;
     }
 
+    /** "bluetooth", "a2dp" o "bt" come parola a sé del pacchetto (com.syu.bt, com.x.btmusic; non "subtitle"). */
+    private static final java.util.regex.Pattern BLUETOOTH_PACKAGE = java.util.regex.Pattern.compile(
+            "bluetooth|a2dp|(^|[._])bt(music|audio|phone|av)?([._]|$)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** L'app radio scelta vale come radio anche se il nome sa di Bluetooth. */
+    static boolean isBluetoothPackage(String pkg, String radioPkg) {
+        return !pkg.equals(radioPkg) && BLUETOOTH_PACKAGE.matcher(pkg).find();
+    }
+
     private int score(StatusBarNotification sbn, Notification n) {
         String pkg = sbn.getPackageName();
         if (pkg == null || pkg.equals(context.getPackageName()) || isIgnored(pkg)) {
             return 0;
+        }
+        android.content.ComponentName radio = it.panda.launcher.Prefs.getRadioApp(context);
+        if (isBluetoothPackage(pkg, radio == null ? null : radio.getPackageName())) {
+            return 0; // il brano del telefono in Bluetooth non è la radio
+        }
+        if (radio != null && pkg.equals(radio.getPackageName())) {
+            return 4; // l'app scelta vince su ogni altra
         }
         if (Notification.CATEGORY_TRANSPORT.equals(n.category)
                 || (n.extras != null && n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION))) {

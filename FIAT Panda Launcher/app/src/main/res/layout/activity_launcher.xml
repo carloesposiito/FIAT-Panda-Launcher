@@ -61,6 +61,29 @@
             android:layout_marginBottom="5dp"
             android:background="@color/line" />
 
+        <!-- muto (si può nascondere dalle impostazioni), separato dai tasti del volume -->
+        <LinearLayout
+            android:id="@+id/mute_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <ImageButton
+                android:id="@+id/volume_mute"
+                style="@style/ColumnButton"
+                android:contentDescription="@string/volume_mute"
+                android:src="@drawable/ic_mute" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginStart="10dp"
+                android:layout_marginTop="5dp"
+                android:layout_marginEnd="10dp"
+                android:layout_marginBottom="5dp"
+                android:background="@color/line" />
+        </LinearLayout>
+
         <!-- volume: + sopra e − sotto (tenendo premuto si ripete, sempre più veloce) -->
         <ImageButton
             android:id="@+id/volume_up"
@@ -125,6 +148,24 @@
             android:layout_marginTop="6dp"
             android:layout_marginEnd="44.5dp"
             android:background="@drawable/bg_sep_racing" />
+
+        <!-- sotto il separatore, solo testo: riavvio a sinistra. Il margine negativo
+             li sovrappone al vuoto in alto delle pagine senza spingerle giù; translationZ li tiene toccabili sopra -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginStart="25dp"
+            android:layout_marginTop="2dp"
+            android:layout_marginEnd="36.5dp"
+            android:layout_marginBottom="-46dp"
+            android:translationZ="1dp">
+
+            <TextView
+                android:id="@+id/reboot_button"
+                style="@style/TopLink"
+                android:layout_gravity="start"
+                android:text="@string/reboot_button" />
+        </FrameLayout>
 
         <!-- ===== Pagine: se ne vede una alla volta ===== -->
         <FrameLayout

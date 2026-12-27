@@ -4,11 +4,8 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
-import android.Manifest;
 import android.bluetooth.BluetoothManager;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.TypedValue;
@@ -40,15 +37,13 @@ import it.panda.launcher.obd.ObdManager;
 public class SettingsActivity extends Activity {
 
     private static final int REQUEST_BT = 1;
-    private static final int REQUEST_STORAGE = 2;
-    private static final String PICTURES = "Pictures\\";
 
     private LinearLayout content;
-    /** Auto di cui si voleva importare le immagini quando è stato chiesto il permesso. */
-    private CarProfile pendingImport;
     private AppLoader appLoader;
     /** Esito dell'ultimo "Controlla la radio", null se non ancora eseguito. */
     private List<it.panda.launcher.radio.RadioControl.Detection> radioReport;
+    /** Esito dell'ultimo "Esamina l'app radio", null se non ancora eseguito. */
+    private List<String> presetReport;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -71,17 +66,27 @@ public class SettingsActivity extends Activity {
         build();
     }
 
+    private it.panda.launcher.radio.PresetSync presetSync;
+
+    private java.util.List<String> tileReport;
+
     private void build() {
         content.removeAllViews();
         buildAppsSection();
         buildDataSection();
         buildRadioSection();
+        buildMuteSection();
+        buildRebootSection();
+        buildBrightnessSection();
         buildCarSection();
         buildDevSection();
     }
 
     @Override
     protected void onDestroy() {
+        if (presetSync != null) {
+            presetSync.cancel();
+        }
         if (appLoader != null) {
             appLoader.shutdown();
         }
@@ -191,6 +196,7 @@ public class SettingsActivity extends Activity {
         addTitle(R.string.pref_radio_title);
         buildRadioAccess();
         buildRadioControl();
+        buildPresets();
     }
 
     /** Come comandare le stazioni: controllo dei metodi disponibili, scelta in tendina e prova. */
@@ -222,6 +228,168 @@ public class SettingsActivity extends Activity {
         for (int i = 0; i < methods.length; i++) {
             labels[i] = getString(methodLabel(methods[i]));
         }
+        addSpinner(labels, it.panda.launcher.radio.RadioControl.current(this).ordinal(),
+                position -> it.panda.launcher.radio.RadioControl.setCurrent(this, methods[position]));
+
+        // prova dei comandi con il metodo scelto
+        Button prev = addButton(R.string.pref_radio_test_prev);
+        prev.setOnClickListener(v -> testRadio(it.panda.launcher.radio.RadioControl.Command.PREVIOUS));
+        Button next = addButton(R.string.pref_radio_test_next);
+        next.setOnClickListener(v -> testRadio(it.panda.launcher.radio.RadioControl.Command.NEXT));
+    }
+
+    // ---------------------------------------------------------------- luminosità
+
+    /** Luminosità a due turni con orari fissi, interruttore e prova dei due valori. */
+    private void buildBrightnessSection() {
+        addTitle(R.string.pref_brightness_title);
+        addHint(R.string.pref_brightness_hint);
+        boolean canWrite = BrightnessControl.canWrite(this);
+        if (!canWrite) {
+            addHint(R.string.pref_brightness_need_permission);
+            Button grant = addButton(R.string.pref_brightness_grant);
+            grant.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    android.net.Uri.parse("package:" + getPackageName()))));
+        }
+        addSwitch(R.string.pref_brightness_auto, Prefs.getBrightnessAuto(this), checked -> {
+            Prefs.setBrightnessAuto(this, checked);
+            BrightnessControl.refresh(this);
+        });
+        java.util.function.IntFunction<String> time = BrightnessSchedule::format;
+        addStepper(R.string.pref_brightness_day_start, Prefs.getBrightnessDayStart(this), 30, 0,
+                BrightnessSchedule.MINUTES_PER_DAY - 30, time, v -> {
+                    Prefs.setBrightnessDayStart(this, v);
+                    BrightnessControl.refresh(this);
+                });
+        addStepper(R.string.pref_brightness_day_percent, Prefs.getBrightnessDayPercent(this), 5,
+                BrightnessSchedule.MIN_PERCENT, 100, "%", v -> {
+                    Prefs.setBrightnessDayPercent(this, v);
+                    BrightnessControl.refresh(this);
+                });
+        addStepper(R.string.pref_brightness_night_start, Prefs.getBrightnessNightStart(this), 30, 0,
+                BrightnessSchedule.MINUTES_PER_DAY - 30, time, v -> {
+                    Prefs.setBrightnessNightStart(this, v);
+                    BrightnessControl.refresh(this);
+                });
+        addStepper(R.string.pref_brightness_night_percent, Prefs.getBrightnessNightPercent(this), 5,
+                BrightnessSchedule.MIN_PERCENT, 100, "%", v -> {
+                    Prefs.setBrightnessNightPercent(this, v);
+                    BrightnessControl.refresh(this);
+                });
+        Button testDay = addButton(R.string.pref_brightness_test_day);
+        testDay.setOnClickListener(v -> testBrightness(Prefs.getBrightnessDayPercent(this)));
+        Button testNight = addButton(R.string.pref_brightness_test_night);
+        testNight.setOnClickListener(v -> testBrightness(Prefs.getBrightnessNightPercent(this)));
+    }
+
+    private void testBrightness(int percent) {
+        Toast.makeText(this, BrightnessControl.apply(this, percent)
+                ? R.string.pref_brightness_test_ok : R.string.pref_brightness_test_fail, Toast.LENGTH_SHORT).show();
+    }
+
+    // ---------------------------------------------------------------- riavvio
+
+    /** Come riavviare l'autoradio: tendina dei metodi e prova (con conferma, perché riavvia davvero). */
+    private void buildRebootSection() {
+        addTitle(R.string.pref_reboot_title);
+        addHint(R.string.pref_reboot_hint);
+        RebootControl.Method[] methods = RebootControl.Method.values();
+        String[] labels = new String[methods.length];
+        for (int i = 0; i < methods.length; i++) {
+            labels[i] = getString(rebootLabel(methods[i]));
+        }
+        addSpinner(labels, RebootControl.current(this).ordinal(),
+                position -> RebootControl.setCurrent(this, methods[position]));
+        buildRebootTile();
+        Button test = addButton(R.string.pref_reboot_test);
+        test.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                .setMessage(R.string.reboot_confirm)
+                .setPositiveButton(R.string.reboot_action, (d, w) -> new Thread(() -> {
+                    boolean ok = RebootControl.run(getApplicationContext());
+                    runOnUiThread(() -> Toast.makeText(this,
+                            ok ? R.string.pref_radio_test_ok : RebootControl.failureMessage(this), Toast.LENGTH_LONG).show());
+                }).start())
+                .setNegativeButton(android.R.string.cancel, null)
+                .show());
+    }
+
+    /** Accesso, nome del riquadro e diagnostica per il metodo "riquadro rapido". */
+    private void buildRebootTile() {
+        addSubtitle(R.string.reboot_method_tile);
+        addHint(R.string.pref_tile_hint);
+        addHint(TileService.get() != null ? R.string.pref_tile_access_on : R.string.pref_tile_access_off);
+        Button access = addButton(R.string.pref_tile_access);
+        access.setOnClickListener(v -> {
+            try {
+                startActivity(new android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } catch (android.content.ActivityNotFoundException e) {
+                Toast.makeText(this, R.string.pref_tile_access_missing, Toast.LENGTH_LONG).show();
+            }
+        });
+        android.widget.EditText name = new android.widget.EditText(this);
+        name.setSingleLine(true);
+        name.setTextColor(getColor(R.color.text));
+        name.setText(Prefs.getRebootTile(this));
+        name.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                Prefs.setRebootTile(SettingsActivity.this, s.toString());
+            }
+        });
+        content.addView(name);
+        Button inspect = addButton(R.string.pref_tile_inspect);
+        inspect.setOnClickListener(v -> {
+            TileService service = TileService.get();
+            boolean opened = service != null && service.inspect(found -> {
+                if (!isDestroyed()) {
+                    tileReport = found;
+                    build();
+                }
+            });
+            if (!opened) {
+                Toast.makeText(this, service == null ? R.string.reboot_tile_off : R.string.reboot_tile_closed,
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+        if (tileReport != null) {
+            if (tileReport.size() == 1) { // solo l'intestazione
+                addHint(R.string.pref_tile_inspect_none);
+            }
+            for (String line : tileReport) {
+                addHintText(line);
+            }
+        }
+    }
+
+    private static int rebootLabel(RebootControl.Method method) {
+        switch (method) {
+            case TILE:
+                return R.string.reboot_method_tile;
+            case POWER_MANAGER:
+                return R.string.reboot_method_pm;
+            case ROOT_REBOOT:
+                return R.string.reboot_method_root;
+            case ROOT_SVC:
+                return R.string.reboot_method_svc;
+            case ROOT_POWERCTL:
+                return R.string.reboot_method_powerctl;
+            case SHUTDOWN_INTENT:
+                return R.string.reboot_method_intent;
+            default:
+                return R.string.reboot_method_auto;
+        }
+    }
+
+    /** Tendina con lo stile delle impostazioni; {@code onPick} riceve la posizione scelta. */
+    private void addSpinner(String[] labels, int selected, java.util.function.IntConsumer onPick) {
         android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<String>(
                 this, android.R.layout.simple_spinner_dropdown_item, labels) {
             @Override
@@ -248,12 +416,11 @@ public class SettingsActivity extends Activity {
         android.widget.Spinner spinner = new android.widget.Spinner(this);
         spinner.setAdapter(adapter);
         spinner.setPopupBackgroundResource(R.color.panel);
-        int selected = it.panda.launcher.radio.RadioControl.current(this).ordinal();
         spinner.setSelection(selected);
         spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
-                it.panda.launcher.radio.RadioControl.setCurrent(SettingsActivity.this, methods[position]);
+                onPick.accept(position);
             }
 
             @Override
@@ -261,12 +428,115 @@ public class SettingsActivity extends Activity {
             }
         });
         content.addView(spinner);
+    }
 
-        // prova dei comandi con il metodo scelto
-        Button prev = addButton(R.string.pref_radio_test_prev);
-        prev.setOnClickListener(v -> testRadio(it.panda.launcher.radio.RadioControl.Command.PREVIOUS));
-        Button next = addButton(R.string.pref_radio_test_next);
-        next.setOnClickListener(v -> testRadio(it.panda.launcher.radio.RadioControl.Command.NEXT));
+    /** Stazioni radio: nome e visibilità di ciascuna, e il metodo per saltare a un preset. */
+    private void buildPresets() {
+        addSubtitle(R.string.pref_presets_title);
+        addHint(R.string.pref_presets_hint);
+        buildPresetList();
+        buildPresetScan();
+
+        android.content.ComponentName app = Prefs.getRadioApp(this);
+        if (app != null) {
+            Button inspect = addButton(R.string.pref_presets_inspect);
+            inspect.setOnClickListener(v -> {
+                presetReport = it.panda.launcher.radio.RadioControl.inspect(this, app.getPackageName());
+                build();
+            });
+            if (presetReport != null) {
+                for (String line : presetReport) {
+                    addHintText(line);
+                }
+            }
+        }
+
+        addSubtitle(R.string.pref_presets_method);
+        it.panda.launcher.radio.RadioControl.PresetMethod[] methods = it.panda.launcher.radio.RadioControl.PresetMethod.values();
+        String[] labels = new String[methods.length];
+        for (int i = 0; i < methods.length; i++) {
+            labels[i] = getString(presetMethodLabel(methods[i]));
+        }
+        addSpinner(labels, it.panda.launcher.radio.RadioControl.currentPreset(this).ordinal(),
+                position -> it.panda.launcher.radio.RadioControl.setCurrentPreset(this, methods[position]));
+        Button test = addButton(R.string.pref_presets_test);
+        test.setOnClickListener(v -> Toast.makeText(this,
+                it.panda.launcher.radio.RadioControl.gotoPreset(this, 1) ? R.string.pref_radio_test_ok : R.string.pref_radio_test_fail,
+                Toast.LENGTH_SHORT).show());
+
+    }
+
+    /** Una riga per stazione: la spunta la mostra nella Home, accanto il suo nome (serve la frequenza, quindi una scansione). */
+    private void buildPresetList() {
+        java.util.Map<Integer, String> presets = it.panda.launcher.radio.RadioPresets.parse(
+                Prefs.getPresetFake(this) ? it.panda.launcher.radio.RadioPresets.DEMO : Prefs.getPresets(this));
+        java.util.Set<Integer> hidden = it.panda.launcher.radio.RadioPresets.parseHidden(Prefs.getPresetsHidden(this));
+        for (int slot = 1; slot <= it.panda.launcher.radio.RadioPresets.MAX; slot++) {
+            int n = slot;
+            String frequency = presets.get(n);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+            android.widget.CheckBox box = new android.widget.CheckBox(this);
+            box.setText(frequency == null ? getString(R.string.pref_presets_slot, n) : frequency);
+            box.setTextColor(getColor(R.color.text));
+            box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            box.setChecked(!hidden.contains(n));
+            box.setOnCheckedChangeListener((b, on) -> {
+                java.util.Set<Integer> now = it.panda.launcher.radio.RadioPresets.parseHidden(Prefs.getPresetsHidden(this));
+                if (on) {
+                    now.remove(n);
+                } else {
+                    now.add(n);
+                }
+                Prefs.setPresetsHidden(this, it.panda.launcher.radio.RadioPresets.serializeHidden(now));
+            });
+            row.addView(box, new LinearLayout.LayoutParams(dp(180), android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            android.widget.EditText name = new android.widget.EditText(this);
+            name.setText(frequency == null ? "" : Prefs.getPresetName(this, frequency));
+            name.setEnabled(frequency != null);
+            name.setHint("-");
+            name.setSingleLine(true);
+            name.setTextColor(getColor(R.color.text));
+            name.setHintTextColor(getColor(R.color.muted));
+            name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            name.addTextChangedListener(new android.text.TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                }
+
+                @Override
+                public void afterTextChanged(android.text.Editable s) {
+                    if (frequency != null) {
+                        Prefs.setPresetName(SettingsActivity.this, frequency, s.toString());
+                    }
+                }
+            });
+            row.addView(name, new LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            content.addView(row);
+        }
+    }
+
+    private static int presetMethodLabel(it.panda.launcher.radio.RadioControl.PresetMethod method) {
+        switch (method) {
+            case QUEUE:
+                return R.string.preset_method_queue;
+            case CUSTOM_ACTION:
+                return R.string.preset_method_action;
+            case NUMBER_KEY_PACKAGE:
+                return R.string.preset_method_key_pkg;
+            case NUMBER_KEY_SYSTEM:
+                return R.string.preset_method_key_system;
+            default:
+                return R.string.preset_method_none;
+        }
     }
 
     private void testRadio(it.panda.launcher.radio.RadioControl.Command command) {
@@ -307,44 +577,106 @@ public class SettingsActivity extends Activity {
 
     /** App che si apre toccando la radio nella Home: si sceglie qui perché le autoradio cinesi hanno pacchetti diversi. */
     private void buildRadioApp() {
-        android.content.ComponentName chosen = Prefs.getRadioApp(this);
-        String name = getString(R.string.pref_radio_app_none);
-        if (chosen != null) {
-            try {
-                name = String.valueOf(getPackageManager().getActivityInfo(chosen, 0).loadLabel(getPackageManager()));
-            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
-                name = chosen.getPackageName(); // disinstallata: si mostra il pacchetto
-            }
-        }
-        addHintText(getString(R.string.pref_radio_app, name));
+        addHintText(getString(R.string.pref_radio_app, appName(Prefs.getRadioApp(this), R.string.pref_radio_app_none)));
         Button pick = addButton(R.string.pref_radio_app_choose);
-        pick.setOnClickListener(v -> {
-            if (appLoader == null) {
-                appLoader = new AppLoader(this);
+        pick.setOnClickListener(v -> pickApp(R.string.pref_radio_app_choose, app -> Prefs.setRadioApp(this, app)));
+    }
+
+    private String appName(android.content.ComponentName chosen, int none) {
+        if (chosen == null) {
+            return getString(none);
+        }
+        try {
+            return String.valueOf(getPackageManager().getActivityInfo(chosen, 0).loadLabel(getPackageManager()));
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return chosen.getPackageName(); // disinstallata: si mostra il pacchetto
+        }
+    }
+
+    private void pickApp(int title, java.util.function.Consumer<android.content.ComponentName> onPick) {
+        if (appLoader == null) {
+            appLoader = new AppLoader(this);
+        }
+        appLoader.load(apps -> {
+            String[] labels = new String[apps.size()];
+            for (int i = 0; i < labels.length; i++) {
+                labels[i] = apps.get(i).label + "  ·  " + apps.get(i).component.getPackageName();
             }
-            appLoader.load(apps -> {
-                String[] labels = new String[apps.size()];
-                for (int i = 0; i < labels.length; i++) {
-                    labels[i] = apps.get(i).label + "  ·  " + apps.get(i).component.getPackageName();
-                }
-                new android.app.AlertDialog.Builder(this)
-                        .setTitle(R.string.pref_radio_app_choose)
-                        .setItems(labels, (d, which) -> {
-                            Prefs.setRadioApp(this, apps.get(which).component);
-                            build();
-                        })
-                        .setNegativeButton(R.string.cancel, null)
-                        .show();
-            });
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setItems(labels, (d, which) -> {
+                        onPick.accept(apps.get(which).component);
+                        build();
+                    })
+                    .setNegativeButton(R.string.cancel, null)
+                    .show();
         });
+    }
+
+    // ---------------------------------------------------------------- muto
+
+    private void buildMuteSection() {
+        addTitle(R.string.pref_mute_title);
+        addSwitch(R.string.pref_mute_show, Prefs.getMuteShow(this), checked -> Prefs.setMuteShow(this, checked));
+        addHint(R.string.pref_mute_hint);
+        Mute.Method[] methods = Mute.Method.values();
+        addSpinner(new String[]{getString(R.string.mute_method_system), getString(R.string.mute_method_zero)},
+                Mute.current(this).ordinal(), position -> Prefs.setMuteMethod(this, methods[position].name()));
+        Button test = addButton(R.string.pref_mute_test);
+        test.setOnClickListener(v -> Toast.makeText(this,
+                !Mute.toggle(this) ? R.string.mute_failed
+                        : Mute.isMuted(this) ? R.string.pref_mute_on : R.string.pref_mute_off,
+                Toast.LENGTH_SHORT).show());
+    }
+
+    // ---------------------------------------------------------------- scansione delle stazioni
+
+    private void buildPresetScan() {
+        boolean running = presetSync != null && presetSync.isRunning();
+        Button scan = addButton(running ? R.string.preset_scanning : R.string.preset_scan);
+        scan.setEnabled(!running);
+        scan.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
+                .setMessage(R.string.preset_sync_confirm)
+                .setPositiveButton(R.string.preset_sync_start, (d, w) -> startPresetSync())
+                .setNegativeButton(R.string.cancel, null)
+                .show());
+    }
+
+    private void startPresetSync() {
+        presetSync = new it.panda.launcher.radio.PresetSync(this, it.panda.launcher.radio.RadioPresets.MAX,
+                new it.panda.launcher.radio.PresetSync.Callback() {
+                    @Override
+                    public void onProgress(int done, int total) {
+                        if (done > 0 && done < total) {
+                            Toast.makeText(SettingsActivity.this,
+                                    getString(R.string.preset_sync_progress, done + 1, total), Toast.LENGTH_SHORT).show();
+                        }
+                    }
+
+                    @Override
+                    public void onDone(java.util.Map<Integer, String> presets, boolean restored,
+                                       it.panda.launcher.radio.PresetSync.Error error) {
+                        if (error == it.panda.launcher.radio.PresetSync.Error.NO_FREQUENCY) {
+                            Toast.makeText(SettingsActivity.this, R.string.preset_sync_no_frequency, Toast.LENGTH_LONG).show();
+                        } else if (error == it.panda.launcher.radio.PresetSync.Error.COMMAND_FAILED && presets.isEmpty()) {
+                            Toast.makeText(SettingsActivity.this, R.string.preset_sync_failed, Toast.LENGTH_LONG).show();
+                        }
+                        if (!presets.isEmpty()) {
+                            Prefs.setPresets(SettingsActivity.this, it.panda.launcher.radio.RadioPresets.serialize(presets));
+                            Toast.makeText(SettingsActivity.this,
+                                    getString(R.string.preset_sync_done, presets.size()), Toast.LENGTH_SHORT).show();
+                        }
+                        build();
+                    }
+                });
+        presetSync.start();
+        build();
     }
 
     // ---------------------------------------------------------------- motore
 
     private void buildCarSection() {
         addTitle(R.string.pref_car_title);
-        buildCarImages(CarStore.active());
-
         addSubtitle(R.string.pref_engine_title);
         addStepper(R.string.pref_displacement, Prefs.getDisplacementCc(this), 50, 500, 6000, " cm³", v -> Prefs.setDisplacementCc(this, v));
 
@@ -377,78 +709,6 @@ public class SettingsActivity extends Activity {
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show());
-    }
-
-    // ---------------------------------------------------------------- immagini dell'auto
-
-    private void buildCarImages(CarProfile car) {
-        addSubtitle(R.string.pref_car_images);
-        for (CarImages.Kind kind : CarImages.Kind.values()) {
-            boolean custom = CarImages.has(this, car.id, kind);
-            addHintText(getString(R.string.pref_car_image_status, kind.importName,
-                    getString(custom ? R.string.pref_car_image_custom : R.string.pref_car_image_default)));
-        }
-        addHintText(imagesHelp(car.folderName()));
-        Button import_ = addButton(R.string.pref_car_images_import);
-        import_.setOnClickListener(v -> importImages(car));
-    }
-
-    /** Dove mettere i file e di che misura, con l'indicazione di dove compaiono. */
-    private String imagesHelp(String folder) {
-        CarImages.Kind top = CarImages.Kind.TOP;
-        CarImages.Kind side = CarImages.Kind.SIDE;
-        return getString(R.string.car_images_help, PICTURES + (folder.isEmpty() ? "MARCA_MODELLO" : folder),
-                top.recommendedWidth, top.recommendedHeight, side.recommendedWidth, side.recommendedHeight);
-    }
-
-    private String storagePermission() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE;
-    }
-
-    /** Copia le immagini da Pictures\MARCA_MODELLO\ (memoria interna o chiavetta USB). */
-    private void importImages(CarProfile car) {
-        if (checkSelfPermission(storagePermission()) != PackageManager.PERMISSION_GRANTED) {
-            pendingImport = car;
-            requestPermissions(new String[]{storagePermission()}, REQUEST_STORAGE);
-            return;
-        }
-        Toast.makeText(this, R.string.car_import_running, Toast.LENGTH_SHORT).show();
-        new Thread(() -> {
-            CarImages.Result r = CarImages.importFor(this, car);
-            runOnUiThread(() -> {
-                Toast.makeText(this, importMessage(car, r), Toast.LENGTH_LONG).show();
-                build();
-            });
-        }, "car-images").start();
-    }
-
-    private String importMessage(CarProfile car, CarImages.Result r) {
-        if (!r.folderFound) {
-            return getString(R.string.car_import_no_folder, PICTURES + car.folderName());
-        }
-        StringBuilder b = new StringBuilder();
-        if (!r.imported.isEmpty()) {
-            b.append(getString(R.string.car_import_done, names(r.imported)));
-        }
-        if (!r.missing.isEmpty()) {
-            if (b.length() > 0) {
-                b.append('\n');
-            }
-            b.append(getString(R.string.car_import_missing, names(r.missing)));
-        }
-        return b.toString();
-    }
-
-    private static String names(List<CarImages.Kind> kinds) {
-        StringBuilder b = new StringBuilder();
-        for (CarImages.Kind k : kinds) {
-            if (b.length() > 0) {
-                b.append(", ");
-            }
-            b.append(k.importName);
-        }
-        return b.toString();
     }
 
     /** Scelta del carburante: benzina, GPL o gasolio. */
@@ -531,6 +791,7 @@ public class SettingsActivity extends Activity {
     private void buildDevSection() {
         addTitle(R.string.pref_dev_title);
         addSwitch(R.string.pref_demo, Prefs.getDemo(this), checked -> Prefs.setDemo(this, checked));
+        addSwitch(R.string.pref_preset_demo, Prefs.getPresetDemo(this), checked -> Prefs.setPresetDemo(this, checked));
         Button home = addButton(R.string.pref_choose_home);
         home.setOnClickListener(v -> openSettings(Settings.ACTION_HOME_SETTINGS));
         Button system = addButton(R.string.pref_android_settings);
@@ -560,16 +821,6 @@ public class SettingsActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQUEST_STORAGE) {
-            CarProfile car = pendingImport;
-            pendingImport = null;
-            if (car != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                importImages(car);
-            } else {
-                Toast.makeText(this, R.string.car_import_denied, Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
         build();
     }
 

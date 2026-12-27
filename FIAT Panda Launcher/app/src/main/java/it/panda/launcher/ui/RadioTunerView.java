@@ -7,19 +7,17 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
-import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.View;
 
 import java.util.Locale;
-import java.util.Random;
 
 import it.panda.launcher.R;
 
 /**
  * Sintonizzatore della Home con l'OBD spento, disegnato come uno strumento del quadro: frequenza grande con
- * banda e unità ai lati, sotto una scala a nastro che scorre sotto una lancetta rossa ferma al centro (le tacche
- * sfumano verso i bordi), e in basso una forma d'onda sottile e speculare. La forma d'onda è simulata (non legge
+ * banda e unità ai lati, poi un filo d'onda sottile e sotto una scala a nastro che scorre sotto una lancetta rossa
+ * ferma al centro (le tacche sfumano verso i bordi). L'onda è simulata (non legge
  * l'audio) e si muove solo quando la radio trasmette una frequenza.
  */
 public class RadioTunerView extends View {
@@ -29,13 +27,7 @@ public class RadioTunerView extends View {
     /** MHz visibili nella larghezza della vista. */
     private static final float SPAN_MHZ = 9f;
     private static final float IDLE_CENTER = 98f;
-    private static final int BARS = 56;
     private static final long FRAME_MS = 33;
-
-    /** Chiamato quando si scorre sulla scala: +1 stazione successiva, -1 precedente. */
-    public interface StepListener {
-        void onStep(int direction);
-    }
 
     private final Paint number = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint side = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -47,11 +39,9 @@ public class RadioTunerView extends View {
     private final Paint baseLine = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint needle = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint needleGlow = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint wave = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path triangle = new Path();
-    private final float[] barSpeed = new float[BARS];
-    private final float[] barPhase = new float[BARS];
     private final float density;
+    private final Wave wave;
     private final int text, muted, lineStrong, racing, accent;
 
     /** Testo grande, banda ("FM"/"AM") e unità; banda e unità vuote se la radio è spenta. */
@@ -60,13 +50,9 @@ public class RadioTunerView extends View {
     private Float targetMhz;
     private float shownMhz = IDLE_CENTER;
     private boolean playing;
-    /** 0 = forma d'onda ferma, 1 = in movimento: passa dall'una all'altra con dolcezza. */
-    private float energy;
-    private StepListener stepListener;
-    /** Scorrimento attivo (disattivato: la vista non reagisce al dito e il tocco va alla pagina). */
-    private boolean swipeEnabled;
-    private float downX, downY, dragPx;
-    private boolean dragging;
+    private float downX, downY;
+    /** Il dito è sceso sulla frequenza e non si è ancora mosso: al rilascio è un tocco. */
+    private boolean tapCandidate;
 
     public RadioTunerView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -77,6 +63,7 @@ public class RadioTunerView extends View {
         racing = context.getColor(R.color.racing);
         accent = context.getColor(R.color.accent);
 
+        wave = new Wave(accent, density);
         number.setTypeface(Fonts.bold(context));
         number.setTextAlign(Paint.Align.CENTER);
         number.setFontFeatureSettings("tnum");
@@ -91,14 +78,6 @@ public class RadioTunerView extends View {
         needle.setStrokeCap(Paint.Cap.ROUND);
         needleGlow.setColor(racing);
         needleGlow.setStrokeCap(Paint.Cap.ROUND);
-        wave.setStrokeCap(Paint.Cap.ROUND);
-        wave.setStrokeWidth(3f * density);
-
-        Random r = new Random(7); // sempre lo stesso disegno, non casuale a ogni avvio
-        for (int i = 0; i < BARS; i++) {
-            barSpeed[i] = 2.2f + r.nextFloat() * 3.2f;
-            barPhase[i] = r.nextFloat() * 6.283f;
-        }
         bigText = context.getString(R.string.radio_idle);
     }
 
@@ -134,68 +113,44 @@ public class RadioTunerView extends View {
         invalidate();
     }
 
-    public void setStepListener(StepListener listener) {
-        this.stepListener = listener;
+    /** Margine della scala (e del filo d'onda) su ciascun lato. */
+    private float edgeZone() {
+        return 68 * density;
     }
 
-    /** Con false la scala non si scorre e il tocco passa alla pagina (che apre l'app radio). */
-    public void setSwipeEnabled(boolean enabled) {
-        swipeEnabled = enabled;
-        if (!enabled) {
-            dragging = false;
-            dragPx = 0;
-            invalidate();
-        }
+    /** Solo la zona della frequenza (in alto) apre l'app radio; il resto non reagisce al dito. */
+    private boolean inFrequency(float y) {
+        return y <= getHeight() * 0.48f;
     }
 
-    /** La zona sensibile allo scorrimento è la fascia della scala a nastro. */
-    private boolean inScale(float y) {
-        return y > getHeight() * 0.48f && y < getHeight() * 0.8f;
+    @Override
+    public boolean performClick() {
+        return super.performClick();
     }
 
     @Override
     public boolean onTouchEvent(android.view.MotionEvent e) {
-        if (!swipeEnabled || stepListener == null) {
-            return false;
-        }
         float slop = 12 * density;
+        boolean moved = Math.abs(e.getX() - downX) > slop || Math.abs(e.getY() - downY) > slop;
         switch (e.getActionMasked()) {
             case android.view.MotionEvent.ACTION_DOWN:
-                if (!inScale(e.getY())) {
-                    return false; // il tocco fuori dalla scala va alla pagina
-                }
                 downX = e.getX();
                 downY = e.getY();
-                dragging = false;
-                return true;
-            case android.view.MotionEvent.ACTION_MOVE: {
-                float dx = e.getX() - downX;
-                if (!dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(e.getY() - downY)) {
-                    dragging = true;
-                    getParent().requestDisallowInterceptTouchEvent(true);
-                }
-                if (dragging) {
-                    dragPx = Math.max(-getWidth() / 4f, Math.min(getWidth() / 4f, dx));
-                    invalidate();
+                tapCandidate = inFrequency(e.getY());
+                return tapCandidate;
+            case android.view.MotionEvent.ACTION_MOVE:
+                if (moved) {
+                    tapCandidate = false; // un trascinamento non è un tocco
                 }
                 return true;
-            }
-            case android.view.MotionEvent.ACTION_UP: {
-                float dx = e.getX() - downX;
-                boolean step = dragging && Math.abs(dx) > 56 * density;
-                boolean tap = !dragging && Math.abs(dx) < slop && Math.abs(e.getY() - downY) < slop;
-                dragging = false;
-                invalidate(); // la scala torna al centro
-                if (step) {
-                    stepListener.onStep(dx < 0 ? 1 : -1); // da destra a sinistra: stazione successiva
-                } else if (tap && getParent() instanceof View) {
-                    ((View) getParent()).performClick();
+            case android.view.MotionEvent.ACTION_UP:
+                if (tapCandidate) {
+                    performClick();
                 }
+                tapCandidate = false;
                 return true;
-            }
             case android.view.MotionEvent.ACTION_CANCEL:
-                dragging = false;
-                invalidate();
+                tapCandidate = false;
                 return true;
             default:
                 return true;
@@ -217,9 +172,7 @@ public class RadioTunerView extends View {
                 new int[]{0x30000000 | rgb, 0x12000000 | rgb, rgb}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
         haloFade.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN));
         haloFade.setShader(new LinearGradient(0, 0, 0, h * 0.34f, 0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
-        int a = accent & 0x00FFFFFF;
-        wave.setShader(new LinearGradient(0, 0, w, 0,
-                new int[]{a, 0xFF000000 | a, 0xFF000000 | a, a}, new float[]{0f, 0.28f, 0.72f, 1f}, Shader.TileMode.CLAMP));
+        wave.setBounds(edgeZone(), w - edgeZone()); // larga quanto la scala
         int l = lineStrong & 0x00FFFFFF;
         baseLine.setShader(new LinearGradient(0, 0, w, 0,
                 new int[]{l, 0xFF000000 | l, 0xFF000000 | l, l}, new float[]{0f, 0.3f, 0.7f, 1f}, Shader.TileMode.CLAMP));
@@ -249,7 +202,7 @@ public class RadioTunerView extends View {
             numW = maxNum;
         }
         number.setColor(playing ? text : muted);
-        float baseY = h * 0.36f;
+        float baseY = h * 0.34f;
         canvas.drawText(bigText, cx, baseY, number);
         side.setTextSize(numSize * 0.2f);
         float gap = numSize * 0.14f;
@@ -268,33 +221,30 @@ public class RadioTunerView extends View {
         } else {
             shownMhz = goal;
         }
-        if (!dragging && Math.abs(dragPx) > 0.5f) {
-            dragPx *= 0.72f; // dopo il rilascio la scala torna al centro
-            animating = true;
-        } else if (!dragging) {
-            dragPx = 0f;
-        }
         float px = w / SPAN_MHZ;
-        float lineY = h * 0.66f;
+        float lineY = h * 0.83f;
         float dim = tuned ? 1f : 0.45f;
-        float left = Math.max(0, cx + dragPx + (BAND_MIN - shownMhz) * px);
-        float right = Math.min(w, cx + dragPx + (BAND_MAX - shownMhz) * px);
+        float sl = edgeZone();
+        float sr = w - sl;
+        float scaleHalf = (sr - sl) / 2f;
+        float left = Math.max(sl, cx + (BAND_MIN - shownMhz) * px);
+        float right = Math.min(sr, cx + (BAND_MAX - shownMhz) * px);
         baseLine.setAlpha(Math.round(255 * dim));
         canvas.drawLine(left, lineY, right, lineY, baseLine);
-        scaleLabel.setTextSize(h * 0.055f);
+        scaleLabel.setTextSize(h * 0.07f);
         for (int t = 876; t <= 1080; t += 2) { // decimi di MHz: una tacca ogni 0,2
-            float x = cx + dragPx + (t / 10f - shownMhz) * px;
-            if (x < 0 || x > w) {
+            float x = cx + (t / 10f - shownMhz) * px;
+            if (x < sl || x > sr) {
                 continue;
             }
-            float edge = Math.abs(x - cx) / (w / 2f);
+            float edge = Math.abs(x - cx) / scaleHalf;
             float alpha = (1f - edge * edge) * dim;
             boolean whole = t % 10 == 0, numbered = t % 20 == 0;
             boolean near = tuned && Math.abs(x - cx) < px * 0.55f;
             tick.setColor(near ? text : (whole ? muted : lineStrong));
             tick.setAlpha(Math.round(255 * alpha));
-            tick.setStrokeWidth((numbered ? 2.2f : whole ? 1.6f : 1.1f) * density);
-            float len = h * (numbered ? 0.09f : whole ? 0.06f : 0.032f);
+            tick.setStrokeWidth((numbered ? 2.6f : whole ? 1.9f : 1.3f) * density);
+            float len = h * (numbered ? 0.14f : whole ? 0.095f : 0.05f);
             canvas.drawLine(x, lineY, x, lineY - len, tick);
             if (numbered) {
                 scaleLabel.setColor(near ? text : muted);
@@ -303,7 +253,7 @@ public class RadioTunerView extends View {
             }
         }
         // lancetta ferma al centro: rossa con alone se sintonizzata, spenta altrimenti
-        float top = lineY - h * 0.14f, bottom = lineY + 3 * density;
+        float top = lineY - h * 0.21f, bottom = lineY + 3 * density;
         if (tuned) {
             needleGlow.setAlpha(50);
             needleGlow.setStrokeWidth(9 * density);
@@ -323,23 +273,9 @@ public class RadioTunerView extends View {
         triangle.close();
         canvas.drawPath(triangle, needle);
 
-        // ---------------------------------------------------------------- forma d'onda
-        energy += ((playing ? 1f : 0f) - energy) * 0.08f;
-        if (playing || energy > 0.01f) {
+        // ---------------------------------------------------------------- filo d'onda, tra frequenza e scala
+        if (wave.draw(canvas, h * 0.48f, h * 0.035f, playing)) {
             animating = true;
-        } else {
-            energy = 0f;
-        }
-        float waveY = h * 0.885f, maxHalf = h * 0.095f, minHalf = 1.2f * density;
-        float time = (SystemClock.uptimeMillis() % 3_600_000L) / 1000f;
-        for (int i = 0; i < BARS; i++) {
-            float x = (i + 0.5f) * w / BARS;
-            float envelope = (float) Math.pow(Math.sin(Math.PI * (i + 0.5f) / BARS), 0.8);
-            float own = 0.5f + 0.5f * (float) Math.sin(time * barSpeed[i] + barPhase[i]);
-            float travelling = 0.5f + 0.5f * (float) Math.sin(time * 1.3f - i * 0.28f);
-            float v = 0.55f * own + 0.45f * travelling;
-            float half = minHalf + energy * envelope * (0.12f + 0.88f * v * v) * maxHalf;
-            canvas.drawLine(x, waveY - half, x, waveY + half, wave);
         }
 
         if (animating) {

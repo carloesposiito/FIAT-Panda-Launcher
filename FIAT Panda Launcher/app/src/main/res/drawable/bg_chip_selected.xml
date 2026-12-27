@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Come bg_chip, ma con il bordo rosso: è la stazione su cui la radio è sintonizzata. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#1A8B929D" />
+    <stroke android:width="3dp" android:color="@color/racing" />
+    <corners android:radius="18dp" />
+</shape>

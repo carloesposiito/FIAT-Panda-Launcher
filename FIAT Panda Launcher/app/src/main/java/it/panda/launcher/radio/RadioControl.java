@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.media.session.MediaSessionManager;
 import android.view.KeyEvent;
 
@@ -30,6 +32,19 @@ public final class RadioControl {
         MEDIA_BUTTON_PACKAGE,
         /** Tasto multimediale di sistema: lo riceve l'app che in quel momento gestisce i media. */
         MEDIA_KEY_SYSTEM
+    }
+
+    /** Come saltare a un preset dell'app radio. */
+    public enum PresetMethod {
+        NONE,
+        /** Elemento della coda della sessione multimediale (se l'app radio pubblica i preset come coda). */
+        QUEUE,
+        /** Azione personalizzata della sessione (es. "preset 3"). */
+        CUSTOM_ACTION,
+        /** Tasto numerico inviato al pacchetto dell'app radio. */
+        NUMBER_KEY_PACKAGE,
+        /** Tasto numerico di sistema. */
+        NUMBER_KEY_SYSTEM
     }
 
     public enum Command {
@@ -118,24 +133,143 @@ public final class RadioControl {
                     return true;
                 }
                 case MEDIA_BUTTON_PACKAGE:
-                    if (pkg == null) {
-                        return false;
-                    }
-                    c.sendBroadcast(mediaButton(pkg, new KeyEvent(KeyEvent.ACTION_DOWN, command.keyCode)));
-                    c.sendBroadcast(mediaButton(pkg, new KeyEvent(KeyEvent.ACTION_UP, command.keyCode)));
-                    return true;
-                case MEDIA_KEY_SYSTEM: {
-                    AudioManager audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
-                    audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, command.keyCode));
-                    audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, command.keyCode));
-                    return true;
-                }
+                    return sendKeyToPackage(c, pkg, command.keyCode);
+                case MEDIA_KEY_SYSTEM:
+                    return sendKeySystem(c, command.keyCode);
                 default:
                     return false;
             }
         } catch (RuntimeException e) {
             return false; // permesso revocato, servizio non collegato...
         }
+    }
+
+    private static boolean sendKeyToPackage(Context c, String pkg, int keyCode) {
+        if (pkg == null) {
+            return false;
+        }
+        c.sendBroadcast(mediaButton(pkg, new KeyEvent(KeyEvent.ACTION_DOWN, keyCode)));
+        c.sendBroadcast(mediaButton(pkg, new KeyEvent(KeyEvent.ACTION_UP, keyCode)));
+        return true;
+    }
+
+    private static boolean sendKeySystem(Context c, int keyCode) {
+        AudioManager audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+        audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+        audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+        return true;
+    }
+
+    // ---------------------------------------------------------------- preset
+
+    /** Metodo scelto per i preset (NONE se mai scelto). */
+    public static PresetMethod currentPreset(Context c) {
+        try {
+            return PresetMethod.valueOf(Prefs.getPresetMethod(c));
+        } catch (IllegalArgumentException e) {
+            return PresetMethod.NONE;
+        }
+    }
+
+    public static void setCurrentPreset(Context c, PresetMethod method) {
+        Prefs.setPresetMethod(c, method.name());
+    }
+
+    /** Salta al preset n (1 = primo) col metodo scelto. False se manca il metodo o non è usabile adesso. */
+    public static boolean gotoPreset(Context c, int n) {
+        ComponentName app = Prefs.getRadioApp(c);
+        String pkg = app == null ? null : app.getPackageName();
+        return gotoPreset(c, currentPreset(c), pkg, n);
+    }
+
+    public static boolean gotoPreset(Context c, PresetMethod method, String pkg, int n) {
+        try {
+            switch (method) {
+                case QUEUE: {
+                    MediaController session = pkg == null ? null : sessionOf(c, pkg);
+                    List<MediaSession.QueueItem> queue = session == null ? null : session.getQueue();
+                    if (queue == null || n < 1 || n > queue.size()) {
+                        return false;
+                    }
+                    session.getTransportControls().skipToQueueItem(queue.get(n - 1).getQueueId());
+                    return true;
+                }
+                case CUSTOM_ACTION: {
+                    MediaController session = pkg == null ? null : sessionOf(c, pkg);
+                    PlaybackState state = session == null ? null : session.getPlaybackState();
+                    if (state == null) {
+                        return false;
+                    }
+                    List<PlaybackState.CustomAction> actions = state.getCustomActions();
+                    List<String> labels = new ArrayList<>();
+                    for (PlaybackState.CustomAction a : actions) {
+                        labels.add(a.getAction() + " " + a.getName());
+                    }
+                    int i = RadioPresets.pickAction(labels, n);
+                    if (i < 0) {
+                        return false;
+                    }
+                    session.getTransportControls().sendCustomAction(actions.get(i), null);
+                    return true;
+                }
+                case NUMBER_KEY_PACKAGE: {
+                    int key = RadioPresets.numberKeyCode(n);
+                    return key >= 0 && sendKeyToPackage(c, pkg, key);
+                }
+                case NUMBER_KEY_SYSTEM: {
+                    int key = RadioPresets.numberKeyCode(n);
+                    return key >= 0 && sendKeySystem(c, key);
+                }
+                default:
+                    return false;
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Cosa offre la sessione multimediale dell'app radio per i preset: coda ed azioni personalizzate, così si
+     * vede quale metodo può funzionare. Righe già pronte da mostrare.
+     */
+    public static List<String> inspect(Context c, String pkg) {
+        List<String> out = new ArrayList<>();
+        if (pkg == null) {
+            return out;
+        }
+        if (!RadioWatcher.hasAccess(c)) {
+            out.add(c.getString(it.panda.launcher.R.string.radio_detect_no_access));
+            return out;
+        }
+        MediaController session = sessionOf(c, pkg);
+        if (session == null) {
+            out.add(c.getString(it.panda.launcher.R.string.radio_detect_session_none));
+            return out;
+        }
+        List<MediaSession.QueueItem> queue = session.getQueue();
+        if (queue == null || queue.isEmpty()) {
+            out.add(c.getString(it.panda.launcher.R.string.preset_inspect_queue_none));
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < queue.size() && i < 12; i++) {
+                CharSequence t = queue.get(i).getDescription().getTitle();
+                sb.append(i > 0 ? ", " : "").append(i + 1).append(" = ").append(t == null ? "?" : t);
+            }
+            out.add(c.getString(it.panda.launcher.R.string.preset_inspect_queue, queue.size(), sb.toString()));
+        }
+        PlaybackState state = session.getPlaybackState();
+        List<PlaybackState.CustomAction> actions = state == null ? null : state.getCustomActions();
+        if (actions == null || actions.isEmpty()) {
+            out.add(c.getString(it.panda.launcher.R.string.preset_inspect_actions_none));
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < actions.size() && i < 12; i++) {
+                sb.append(i > 0 ? ", " : "").append(actions.get(i).getAction()).append(" (")
+                        .append(actions.get(i).getName()).append(")");
+            }
+            out.add(c.getString(it.panda.launcher.R.string.preset_inspect_actions, actions.size(), sb.toString()));
+        }
+        return out;
     }
 
     private static Intent mediaButton(String pkg, KeyEvent event) {

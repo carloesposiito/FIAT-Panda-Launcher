@@ -88,6 +88,14 @@ public class LauncherActivity extends Activity
     private TextView homeRadioTitle;
     private it.panda.launcher.ui.RadioTunerView homeRadioDial;
     private it.panda.launcher.radio.RadioWatcher radio;
+    // stazioni radio (preset) sotto il blocco radio
+    private View presetsRow;
+    private LinearLayout presetsList;
+    private View radioPrevious, radioNext;
+    private ImageButton muteButton;
+    /** Preset mostrati e frequenza sintonizzata: servono a evidenziare il tasto giusto. */
+    private java.util.Map<Integer, String> shownPresets = new java.util.HashMap<>();
+    private String currentFrequency;
 
     // dati ai lati della foto dell'auto
 
@@ -96,7 +104,6 @@ public class LauncherActivity extends Activity
 
     // dati OBD
     private ObdManager obd;
-    private String carImagesKey;
     private String obdAddressAtPause;
     private boolean pausedOnce;
     private CarPage[] carPages;
@@ -141,6 +148,7 @@ public class LauncherActivity extends Activity
         setupData();
         setupTrip();
         setupRadio();
+        setupPresets();
         setupPages();
 
         obd = new ObdManager(this);
@@ -168,6 +176,12 @@ public class LauncherActivity extends Activity
         findViewById(R.id.settings_button).setOnClickListener(
                 v -> startActivity(new Intent(this, SettingsActivity.class)));
 
+        findViewById(R.id.reboot_button).setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setMessage(R.string.reboot_confirm)
+                .setPositiveButton(R.string.reboot_action, (d, w) -> reboot())
+                .setNegativeButton(R.string.cancel, null)
+                .show());
+
         appLoader = new AppLoader(this);
         loadApps();
 
@@ -177,6 +191,15 @@ public class LauncherActivity extends Activity
         filter.addAction(Intent.ACTION_PACKAGE_CHANGED);
         filter.addDataScheme("package");
         register(packageReceiver, filter);
+    }
+
+    /** Riavvia il dispositivo con il metodo scelto nelle impostazioni. Se non parte, avvisa. */
+    private void reboot() {
+        new Thread(() -> {
+            if (!RebootControl.run(getApplicationContext())) {
+                runOnUiThread(() -> Toast.makeText(this, RebootControl.failureMessage(this), Toast.LENGTH_LONG).show());
+            }
+        }).start();
     }
 
     private void loadApps() {
@@ -273,6 +296,13 @@ public class LauncherActivity extends Activity
         audio = (AudioManager) getSystemService(AUDIO_SERVICE);
         setupRepeat(findViewById(R.id.volume_down), AudioManager.ADJUST_LOWER);
         setupRepeat(findViewById(R.id.volume_up), AudioManager.ADJUST_RAISE);
+        muteButton = findViewById(R.id.volume_mute);
+        muteButton.setOnClickListener(v -> {
+            if (!Mute.toggle(this)) {
+                Toast.makeText(this, R.string.mute_failed, Toast.LENGTH_SHORT).show();
+            }
+            updateMute();
+        });
     }
 
     /** Tocco: un passo. Tenendo premuto: dopo 350 ms un passo ogni 110 ms, che diventa ogni 50 ms dopo 8 passi. */
@@ -311,6 +341,15 @@ public class LauncherActivity extends Activity
 
     private void changeVolume(int direction) {
         audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0);
+        updateMute();
+    }
+
+    private void updateMute() {
+        boolean show = Prefs.getMuteShow(this);
+        findViewById(R.id.mute_group).setVisibility(show ? View.VISIBLE : View.GONE);
+        boolean muted = Mute.isMuted(this);
+        muteButton.setImageResource(muted ? R.drawable.ic_muted : R.drawable.ic_mute);
+        muteButton.setSelected(muted);
     }
 
     // ================================================================ pagine
@@ -388,9 +427,6 @@ public class LauncherActivity extends Activity
 
         // la pagina salvata resta, così riattivando l'OBD si torna lì
         showRadioMode(!obdEnabled);
-        // metodo "Disattivato": nessuno scorrimento, resta solo il tocco che apre l'app radio
-        homeRadioDial.setSwipeEnabled(
-                it.panda.launcher.radio.RadioControl.current(this) != it.panda.launcher.radio.RadioControl.Method.NONE);
         updatePageDots();
 
         if (obd != null) { // il consumo dettagliato si accende e spegne dalle impostazioni
@@ -402,6 +438,7 @@ public class LauncherActivity extends Activity
         } else {
             radio.stop(); // con i dati simulati la radio la mostra demoTick, su una stazione finta
         }
+        updatePresets(); // l'impostazione e i preset possono essere cambiati
     }
 
     /** Cambia pagina con una breve animazione; dir = 1 avanti (entra da destra), -1 indietro. */
@@ -445,18 +482,111 @@ public class LauncherActivity extends Activity
         radio = new it.panda.launcher.radio.RadioWatcher(this, this::showRadio);
         homeRadioBlock.setOnClickListener(v -> openRadioApp());
         homeRadioDial = findViewById(R.id.home_radio_dial);
-        findViewById(R.id.page_radio).setOnClickListener(v -> openRadioApp());
-        homeRadioDial.setStepListener(direction -> {
-            if (it.panda.launcher.radio.RadioControl.current(this) == it.panda.launcher.radio.RadioControl.Method.NONE) {
-                return;
+        homeRadioDial.setOnClickListener(v -> openRadioApp()); // solo la frequenza apre l'app radio
+    }
+
+    /** Stazione successiva (+1) o precedente (-1), dai tasti ◀ ▶. */
+    private void stepRadio(int direction) {
+        if (it.panda.launcher.radio.RadioControl.current(this) == it.panda.launcher.radio.RadioControl.Method.NONE) {
+            return;
+        }
+        boolean sent = it.panda.launcher.radio.RadioControl.send(this, direction > 0
+                ? it.panda.launcher.radio.RadioControl.Command.NEXT
+                : it.panda.launcher.radio.RadioControl.Command.PREVIOUS);
+        if (!sent) {
+            Toast.makeText(this, R.string.radio_control_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Tasti dei preset e tasti ◀ ▶. */
+    private void setupPresets() {
+        presetsRow = findViewById(R.id.home_presets_row);
+        presetsList = findViewById(R.id.home_presets);
+        radioPrevious = findViewById(R.id.home_radio_previous);
+        radioNext = findViewById(R.id.home_radio_next);
+        radioPrevious.setOnClickListener(v -> stepRadio(-1));
+        radioNext.setOnClickListener(v -> stepRadio(1));
+        updatePresets();
+    }
+
+    /** Mostra o nasconde la riga e ricrea i tasti dai preset salvati. */
+    private void updatePresets() {
+        boolean fake = Prefs.getPresetFake(this);
+        java.util.Set<Integer> hidden = it.panda.launcher.radio.RadioPresets.parseHidden(Prefs.getPresetsHidden(this));
+        boolean show = !it.panda.launcher.radio.RadioPresets.allHidden(hidden);
+        boolean arrows = it.panda.launcher.radio.RadioControl.current(this)
+                != it.panda.launcher.radio.RadioControl.Method.NONE;
+        presetsRow.setVisibility(show || arrows ? View.VISIBLE : View.GONE);
+        radioPrevious.setVisibility(arrows ? View.VISIBLE : View.GONE);
+        radioNext.setVisibility(arrows ? View.VISIBLE : View.GONE);
+        presetsList.setVisibility(show ? View.VISIBLE : View.GONE); // senza stazioni i tasti ◀ ▶ vanno al centro
+        presetsList.removeAllViews();
+        shownPresets = new java.util.LinkedHashMap<>();
+        if (!show) {
+            return;
+        }
+        java.util.Map<Integer, String> presets = it.panda.launcher.radio.RadioPresets.parse(
+                fake ? it.panda.launcher.radio.RadioPresets.DEMO : Prefs.getPresets(this));
+        List<Integer> visible = it.panda.launcher.radio.RadioPresets.visible(presets, hidden);
+        float d = getResources().getDisplayMetrics().density;
+        // le stazioni mostrate riempiono sempre tutto lo spazio, così la distanza dai tasti ◀ ▶ non cambia
+        presetsList.setWeightSum(Math.max(1, visible.size())); // 1 anche per la sola scritta di aiuto
+        if (visible.isEmpty()) {
+            presetsList.addView(presetText(getString(R.string.preset_sync_hint), 16, R.color.muted),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, presetsList.getWeightSum()));
+            return;
+        }
+        for (int n : visible) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            lp.setMargins((int) (7 * d), 0, (int) (7 * d), 0);
+            // frequenza grande sopra, nome sotto
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.VERTICAL);
+            chip.setGravity(android.view.Gravity.CENTER);
+            chip.setPadding((int) (6 * d), 0, (int) (6 * d), 0);
+            chip.addView(presetText(it.panda.launcher.radio.RadioPresets.label(presets.get(n)), 42, R.color.text));
+            String name = Prefs.getPresetName(this, presets.get(n));
+            chip.addView(presetText(name.isEmpty() ? "-" : name, 22, R.color.accent));
+            chip.setBackgroundResource(R.drawable.bg_chip);
+            chip.setOnClickListener(v -> gotoPreset(n));
+            chip.setTag(n);
+            presetsList.addView(chip, lp);
+        }
+        shownPresets = presets;
+        markSelectedPreset();
+    }
+
+    private TextView presetText(String text, int sp, int color) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(sp);
+        t.setTextColor(getColor(color));
+        t.setTypeface(Fonts.bold(this));
+        t.setGravity(android.view.Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setIncludeFontPadding(false); // testi grandi: niente vuoto sopra e sotto
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    /** Bordo rosso sul tasto la cui frequenza è quella sintonizzata ora. */
+    private void markSelectedPreset() {
+        int selected = it.panda.launcher.radio.RadioPresets.numberOf(shownPresets, currentFrequency);
+        for (int i = 0; i < presetsList.getChildCount(); i++) {
+            View c = presetsList.getChildAt(i);
+            if (c.getTag() instanceof Integer) {
+                c.setBackgroundResource((Integer) c.getTag() == selected ? R.drawable.bg_chip_selected : R.drawable.bg_chip);
             }
-            boolean sent = it.panda.launcher.radio.RadioControl.send(this, direction > 0
-                    ? it.panda.launcher.radio.RadioControl.Command.NEXT
-                    : it.panda.launcher.radio.RadioControl.Command.PREVIOUS);
-            if (!sent) {
-                Toast.makeText(this, R.string.radio_control_failed, Toast.LENGTH_SHORT).show();
-            }
-        });
+        }
+    }
+
+    private void gotoPreset(int n) {
+        if (it.panda.launcher.radio.RadioControl.currentPreset(this)
+                == it.panda.launcher.radio.RadioControl.PresetMethod.NONE) {
+            Toast.makeText(this, R.string.preset_unset, Toast.LENGTH_SHORT).show();
+        } else if (!it.panda.launcher.radio.RadioControl.gotoPreset(this, n)) {
+            Toast.makeText(this, R.string.preset_goto_failed, Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** Sezione radio: frequenza dalla notifica dell'app radio, oppure il segnaposto se non c'è nulla da mostrare. */
@@ -467,6 +597,8 @@ public class LauncherActivity extends Activity
         String shown = frequency != null ? frequency : getString(R.string.radio_idle);
         homeRadioTitle.setText(shown);
         homeRadioDial.setFrequency(frequency);
+        currentFrequency = frequency;
+        markSelectedPreset();
     }
 
     // ================================================================ ora e data
@@ -502,26 +634,6 @@ public class LauncherActivity extends Activity
     }
 
     // ================================================================ dati motore
-
-    /** Immagini dell'auto attiva: quelle importate, altrimenti le originali della Panda. Si ricaricano solo se cambiano. */
-    private void applyCarImages() {
-        String id = CarStore.activeId();
-        String key = id + "/" + CarImages.stamp(this, id);
-        if (key.equals(carImagesKey)) {
-            return;
-        }
-        carImagesKey = key;
-        showCarImage(findViewById(R.id.car_image), CarImages.load(this, id, CarImages.Kind.TOP), R.drawable.car_panda_top);
-        showCarImage(findViewById(R.id.car_image_data), CarImages.load(this, id, CarImages.Kind.SIDE), R.drawable.car_panda);
-    }
-
-    private static void showCarImage(ImageView view, android.graphics.Bitmap custom, int fallback) {
-        if (custom != null) {
-            view.setImageBitmap(custom);
-        } else {
-            view.setImageResource(fallback);
-        }
-    }
 
     private void setupData() {
         carPages = new CarPage[]{
@@ -776,7 +888,7 @@ public class LauncherActivity extends Activity
     };
 
     /** Frequenza mostrata dalla radio con i dati simulati. */
-    private static final String DEMO_FREQUENCY = "99 MHz";
+    private static final String DEMO_FREQUENCY = "98.5 MHz"; // la prima di RadioPresets.DEMO, così si vede il tasto selezionato
 
     /** Dopo "Leggi allarmi" in demo compaiono spia e codici finti. */
     private boolean demoFaults;
@@ -1015,6 +1127,7 @@ public class LauncherActivity extends Activity
         activityResumed = true;
         obd.setVisible(true);
         applyGaugeScales();
+        BrightnessControl.refresh(this, false); // recupera un cambio di turno perso mentre l'autoradio era spenta
         boolean wantDemo = Prefs.getDemo(this);
         if (wantDemo) { // onPause ferma il timer: si riparte a ogni ritorno nella Home
             startDemo();
@@ -1022,8 +1135,8 @@ public class LauncherActivity extends Activity
             stopDemo();
         }
         updateDate();
+        updateMute();
         fillAppColumn(); // le app scelte possono essere cambiate nelle impostazioni
-        applyCarImages(); // le immagini possono essere state importate nelle impostazioni
         lastSpeedHistory = obd.speedHistory();
         showTrip(obd.tripSummary());
         // se nelle impostazioni è stato scelto un altro adattatore, ricollegati

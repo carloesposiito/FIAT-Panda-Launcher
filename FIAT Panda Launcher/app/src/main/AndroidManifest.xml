@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Riavvio dal tasto in colonna: concesso solo se l'app è di sistema; altrimenti si usa root -->
+    <uses-permission android:name="android.permission.REBOOT" tools:ignore="ProtectedPermissions" />
+
+    <!-- Luminosità automatica: scrive la luminosità di sistema (concessa dall'utente) e riparte all'avvio -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Bluetooth per l'adattatore OBD ELM327 -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-
-    <!-- Immagini delle auto: si leggono da Pictures (memoria interna o chiavetta USB) -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
 
@@ -55,6 +59,15 @@
             android:label="@string/picker_title"
             android:theme="@style/Theme.Panda.Settings" />
 
+        <receiver
+            android:name=".BrightnessReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="it.panda.launcher.BRIGHTNESS_SWITCH" />
+            </intent-filter>
+        </receiver>
+
         <!-- accesso ai media in riproduzione (concesso dall'utente nelle impostazioni di sistema) -->
         <service
             android:name=".radio.RadioNotificationListener"
@@ -64,6 +77,20 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <!-- tocca il riquadro rapido di riavvio (attivato dall'utente in Accessibilità) -->
+        <service
+            android:name=".TileService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/tile_service" />
         </service>
     </application>
 </manifest>
