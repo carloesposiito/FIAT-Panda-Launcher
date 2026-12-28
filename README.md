@@ -17,7 +17,7 @@ The launcher has two modes, chosen in the settings (**Use OBD**):
 
 | OBD on: two pages | OBD off: the radio |
 |---|---|
-| Home (speed, revs, trip) and the car data page | A single page with the radio tuner |
+| Home (speed, revs, trip) and the car data page | A single page with the radio tuner and the station buttons |
 | ![Home](Extra/Immagini/Screenshots/home.png) | ![Radio](Extra/Immagini/Screenshots/home-radio.png) |
 
 A Bluetooth OBD adapter left plugged in can drain the battery of a parked car, so the OBD can be switched off entirely.
@@ -48,24 +48,37 @@ because it is usually empty, the fault codes read from the ECU.
 
 ### OBD off: the radio tuner
 
-A single full-screen page, drawn like an instrument of the dashboard (`RadioTunerView`):
+A single page, drawn like an instrument of the dashboard: the tuner on top and the station buttons below.
+
+![Radio tuner with saved stations](Extra/Immagini/Screenshots/home-radio.png)
+
+The tuner (`RadioTunerView`) shows:
 
 - the **frequency** in large type, with the band (FM or AM) and the unit, on the same red glow used behind the speedometer;
-- a **tape scale** from 87.5 to 108 MHz that slides under a fixed red needle when the station changes;
-- a thin, mirrored **waveform** that moves while a station is playing (it is simulated, it does not listen to the audio).
+- a thin, mirrored **waveform** that moves while a station is playing (it is simulated, it does not listen to the audio);
+- a **tape scale** from 87.5 to 108 MHz that slides under a fixed red needle when the station changes.
 
-Without a station it shows *Radio FM*, with a dimmed scale. Tapping the tuner opens the radio app chosen in the settings.
+Without a station it shows *Radio FM*, with a dimmed scale. Tapping the frequency opens the radio app chosen in the settings.
 
-**Changing station.** Swipe the scale from right to left for the next station, left to right for the previous one: the scale follows
-your finger and goes back to the centre. Chinese head units each behave differently, so the control method is chosen in the settings
-(see below). With *Disabled*, swiping is off and only the tap that opens the radio app is left.
+**Saved stations.** Up to three large buttons, each with the frequency and the name you gave it; the one that is playing is
+highlighted. Tapping a button jumps to that preset of the radio app. A name is tied to its frequency, so it follows the station
+even if it moves to another preset.
+
+**Previous and next.** The two arrow buttons at the sides change station. With the control method set to *Disabled* they are hidden.
+If all three stations are unticked, only the arrows remain, in the middle.
+
+**Scanning the stations.** *Scansiona stazioni*, in the settings, steps through presets 1 to 3 after a confirmation, reads each
+frequency from the radio app notification and then goes back to the station you started from, if it is one of the three.
+
+Chinese head units each behave differently, so both the arrows and the jump to a preset have their own method, chosen in the
+settings (see below).
 
 ### The rest
 
 - Column of pinned apps, with settings and volume buttons.
 - Icons, text and translucent boxes designed to be legible from the driver's seat on a dark screen.
 - Demo mode with fake data to try the whole interface without a car or an adapter: with the OBD on it simulates the car data,
-  with the OBD off it simulates a radio station (99 MHz).
+  with the OBD off it simulates a radio station (98.5 MHz) and three saved stations.
 
 The app interface is in Italian.
 
@@ -85,7 +98,8 @@ Trip cost and driving range come out of it too.
 **The radio, without touching the radio.** A `NotificationListenerService` reads the playback notification of the radio app
 (*transport* category or media style) and extracts the frequency. To change station, `RadioControl` tries the methods the
 head unit may accept: the media session published by the radio app, a media button sent to its package, or the system media key.
-The settings check which ones look available and let you test them.
+To jump to a preset it can use the session queue, a custom action of the session or a number key.
+The settings check what looks available and let you test it.
 
 **Hand-drawn graphics.** Speedometer, rev bar, speed chart, radio tuner and the lines from the car are custom `View`s drawn on a `Canvas`:
 the lines follow the points on the photo whatever the screen size.
@@ -99,7 +113,7 @@ are plain classes with JUnit tests.
 ## Project layout
 
 ```
-FPLauncher/
+FIAT Panda Launcher/
   app/src/main/
     java/it/panda/launcher/
       LauncherActivity.java      home, car data page and radio page, all the screen logic
@@ -107,7 +121,7 @@ FPLauncher/
       AppPickerActivity.java     choice and order of the pinned apps
       Prefs.java                 saved settings
       obd/                       ELM327, PIDs, parser, consumption estimate, calibration, trip, diagnostics
-      radio/                     radio app notification, station control (RadioControl)
+      radio/                     radio app notification, station control, presets and their scan
       apps/                      list of installed apps
       ui/                        GaugeView, RadioTunerView, ShiftLightsView, CarLinesView, MetricCellView, chart
   app/src/test/                  JUnit tests
@@ -120,9 +134,9 @@ Extra/
 
 You need JDK 17 or later and the Android SDK (minSdk 24, targetSdk 34).
 
-1. Open the `FPLauncher` folder in Android Studio, or from the command line:
+1. Open the `FIAT Panda Launcher` folder in Android Studio, or from the command line:
    `gradle :app:assembleDebug :app:testDebugUnitTest`
-2. The APK is at `FPLauncher/app/build/outputs/apk/debug/app-debug.apk`; a ready-made copy is in `Extra/APK/`.
+2. The APK is at `FIAT Panda Launcher/app/build/outputs/apk/debug/app-debug.apk`; a ready-made copy is in `Extra/APK/`.
 3. Install it on the head unit (USB with debugging enabled, or from a USB stick).
 4. Press Home and choose **FIAT Panda Launcher** → "Always". The original launcher stays installed and can be re-enabled.
 
@@ -131,9 +145,9 @@ You need JDK 17 or later and the Android SDK (minSdk 24, targetSdk 34).
 From the home screen, gear icon at the bottom left. The launcher is made only for the Fiat Panda 169
 (AXF1A 08B engine, 1242 cm³): there is no choice of car.
 
-| Quick links, data and radio | Radio settings |
-|---|---|
-| ![Settings](Extra/Immagini/Screenshots/impostazioni-1.png) | ![Radio settings](Extra/Immagini/Screenshots/impostazioni-2.png) |
+| Quick links, data and radio | Control method and stations | Scan and preset jump |
+|---|---|---|
+| ![Settings](Extra/Immagini/Screenshots/impostazioni-1.png) | ![Radio settings](Extra/Immagini/Screenshots/impostazioni-2.png) | ![Stations](Extra/Immagini/Screenshots/impostazioni-3.png) |
 
 - **Quick links**: choice and order of the apps in the column.
 - **Data**: *Use OBD* switch, connection delay, and the choice of the ELM327 adapter already paired in Android's Bluetooth
@@ -143,15 +157,18 @@ From the home screen, gear icon at the bottom left. The launcher is made only fo
   - the **radio app**, which opens when you tap the radio (Chinese head units use different package names);
   - the **control method**: *Check the radio* tests which methods look available for the chosen app; a drop-down then lets you pick
     *Disabled*, *Media session of the radio app*, *Media button to the radio app* or *System media key*,
-    and two buttons (previous and next station) let you try it before using it.
+    and two buttons (previous and next station) let you try it before using it;
+  - the **stations**: which of the three to show and their names, *Scansiona stazioni* to read their frequencies, the method to
+    jump to a preset (*None*, *Media session queue*, *Custom session action*, *Number key to the radio app*, *System number key*)
+    with a test button, and *Esamina l'app radio*, which lists what the app's media session offers.
 - **Car**: images of the car (optional import from `Pictures\FIAT_Panda`), engine displacement, fuel type, speedometer and revs
   (full scale, shift revs, minimum and maximum revs), consumption (automatic calibration, tank capacity, detailed consumption
   with average speed and cost, fuel price).
-- **Development**: demo data, choice of the default launcher, shortcut to Android settings.
+- **Development**: demo data, fake radio stations to try the buttons without a radio app, choice of the default launcher, shortcut to Android settings.
 
 ## Status
 
 A personal project, in use and under development. The interface, OBD reading and estimates are tested; reading the radio and changing
-station depend on the head unit hardware (a radio app that publishes a playback notification, and a control method it accepts):
+station or preset depend on the head unit hardware (a radio app that publishes a playback notification, and a control method it accepts):
 the control methods have to be tried on the real head unit.
 Doors, windows and air conditioning are not part of standard OBD and would need the Fiat Body Computer commands.
